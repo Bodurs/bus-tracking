@@ -1,114 +1,201 @@
 import React, { useRef, useEffect, useState } from 'react';
-import * as THREE from 'three';
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls';
-import { FontLoader } from 'three/examples/jsm/loaders/FontLoader';
-import { TextGeometry } from 'three/examples/jsm/geometries/TextGeometry';
+import maplibregl from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
 import Sidebar from '../components/Sidebar';
 
 export default function MapPage() {
-  const containerRef = useRef(null);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const mapRef = useRef(null);
+  const [map, setMap] = useState(null);
+  const [activeLayer, setActiveLayer] = useState('home');
+  const [mapReady, setMapReady] = useState(false);
+  const [selectedMarker, setSelectedMarker] = useState(null);
+  const [hasZoomedToStops, setHasZoomedToStops] = useState(false);
 
   useEffect(() => {
-    const width = containerRef.current.clientWidth;
-    const height = containerRef.current.clientHeight;
-
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
-    camera.position.set(0, 0, 15);
-
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setSize(width, height);
-    containerRef.current.appendChild(renderer.domElement);
-
-    const ambientLight = new THREE.AmbientLight(0xffffff, 1);
-    scene.add(ambientLight);
-
-    // Dünya
-    const textureLoader = new THREE.TextureLoader();
-    const earthTexture = textureLoader.load('https://threejs.org/examples/textures/land_ocean_ice_cloud_2048.jpg');
-    const globe = new THREE.Mesh(
-      new THREE.SphereGeometry(5, 64, 64),
-      new THREE.MeshStandardMaterial({ map: earthTexture })
-    );
-    scene.add(globe);
-
-    // Otobüs ve yazı grubu
-    const busGroup = new THREE.Group();
-
-    const bus = new THREE.Mesh(
-      new THREE.BoxGeometry(0.5, 0.3, 0.2),
-      new THREE.MeshStandardMaterial({ color: 'yellow' })
-    );
-    busGroup.add(bus);
-
-    // Fontu CDN'den yükle
-    const fontLoader = new FontLoader();
-    fontLoader.load('https://threejs.org/examples/fonts/helvetiker_regular.typeface.json', (font) => {
-      const textGeometry = new TextGeometry('Otobüsüm nerede?', {
-        font: font,
-        size: 0.15,
-        height: 0.03,
-      });
-
-      const textMaterial = new THREE.MeshStandardMaterial({ color: 'white' });
-      const textMesh = new THREE.Mesh(textGeometry, textMaterial);
-      textMesh.position.set(-1.2, 0.4, 0); // Otobüsün arkasına hizalanıyor
-      busGroup.add(textMesh);
+    const newMap = new maplibregl.Map({
+      container: mapRef.current,
+      style: 'https://api.maptiler.com/maps/streets/style.json?key=ziVG2z1Oc1yXxfEJdVvA',
+      center: [27.0, 38.5],
+      zoom: 5,
+      projection: 'globe'
     });
 
-    scene.add(busGroup);
+    newMap.on('load', () => {
+      setMap(newMap);
+      setMapReady(true);
+    });
 
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-
-    let angle = 0;
-    const radius = 5.5;
-
-    function animate() {
-      requestAnimationFrame(animate);
-      angle += 0.01;
-      busGroup.position.x = radius * Math.cos(angle);
-      busGroup.position.z = radius * Math.sin(angle);
-      busGroup.lookAt(globe.position);
-      controls.update();
-      renderer.render(scene, camera);
-    }
-
-    animate();
-
-    return () => {
-      renderer.dispose();
-      if (containerRef.current && renderer.domElement) {
-        containerRef.current.removeChild(renderer.domElement);
-      }
-    };
+    return () => newMap.remove();
   }, []);
 
-  return (
-    <div style={{ position: 'relative', width: '100vw', height: '100vh' }}>
-      <Sidebar isOpen={sidebarOpen} setSidebarOpen={setSidebarOpen} />
-      <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
+  useEffect(() => {
+    if (!map || !mapReady) return;
 
-      {!sidebarOpen && (
-        <button
-          onClick={() => setSidebarOpen(true)}
-          style={{
-            position: 'absolute',
-            top: '20px',
-            left: '20px',
-            zIndex: 20,
-            backgroundColor: '#007bff',
-            color: 'white',
-            border: 'none',
-            padding: '10px 20px',
-            borderRadius: '4px',
-            cursor: 'pointer'
-          }}
-        >
-          Menü
-        </button>
-      )}
+    const clearLayers = () => {
+      const layersToRemove = ['clusters', 'cluster-count', 'unclustered-point'];
+      layersToRemove.forEach(layerId => {
+        if (map.getLayer(layerId)) {
+          map.removeLayer(layerId);
+        }
+      });
+      if (map.getSource('stops')) {
+        map.removeSource('stops');
+      }
+    };
+
+    clearLayers();
+
+    if (activeLayer === 'home') {
+      map.flyTo({ center: [27.0, 38.5], zoom: 5 });
+      return;
+    }
+
+    if (activeLayer === 'stops') {
+      if (!hasZoomedToStops) {
+        map.flyTo({ center: [27.1428, 38.4237], zoom: 13 });
+        setHasZoomedToStops(true);
+      }
+
+      fetch('http://localhost:3001/api/uzak-duraklar')
+        .then(res => res.json())
+        .then(data => {
+          const geojson = {
+            type: 'FeatureCollection',
+            features: data.map(stop => ({
+              type: 'Feature',
+              geometry: {
+                type: 'Point',
+                coordinates: [parseFloat(stop.BOYLAM), parseFloat(stop.ENLEM)]
+              },
+              properties: {
+                durakKodu: stop.DURAK_ID?.toString() || '',
+                name: stop.DURAK_ADI || '',
+                hatlar: stop.DURAKTAN_GECEN_HATLAR || ''
+              }
+            }))
+          };
+
+          map.addSource('stops', {
+            type: 'geojson',
+            data: geojson,
+            cluster: true,
+            clusterMaxZoom: 14,
+            clusterRadius: 50
+          });
+
+          map.addLayer({
+            id: 'clusters',
+            type: 'circle',
+            source: 'stops',
+            filter: ['has', 'point_count'],
+            paint: {
+              'circle-color': '#1E90FF',
+              'circle-radius': ['step', ['get', 'point_count'], 20, 10, 30, 30, 40]
+            }
+          });
+
+          map.addLayer({
+            id: 'cluster-count',
+            type: 'symbol',
+            source: 'stops',
+            filter: ['has', 'point_count'],
+            layout: {
+              'text-field': '{point_count_abbreviated}',
+              'text-font': ['Open Sans Bold'],
+              'text-size': 12
+            }
+          });
+
+          map.addLayer({
+            id: 'unclustered-point',
+            type: 'circle',
+            source: 'stops',
+            filter: ['!', ['has', 'point_count']],
+            paint: {
+              'circle-color': '#00CED1',
+              'circle-radius': 6
+            }
+          });
+
+          // 🔥 Tüm durak markerlarına popup ekle
+          map.on('click', 'unclustered-point', (e) => {
+            const f = e.features[0];
+            const coordinates = f.geometry.coordinates.slice();
+            const { name, durakKodu } = f.properties;
+
+            const popupHTML = `
+              <div style="font-family: 'Segoe UI'; color: black;">
+                <div style="font-weight: bold; font-size: 14px;">${name} (${durakKodu})</div>
+                <a href="https://www.google.com/maps/dir/?api=1&destination=${coordinates[1]},${coordinates[0]}" target="_blank" style="font-size: 13px; color: #2563eb;">
+                  📍 Yol Tarifi Al
+                </a>
+              </div>
+            `;
+
+            new maplibregl.Popup({ offset: 15 })
+              .setLngLat(coordinates)
+              .setHTML(popupHTML)
+              .addTo(map);
+          });
+
+          map.on('mouseenter', 'clusters', () => {
+            map.getCanvas().style.cursor = 'pointer';
+          });
+          map.on('mouseleave', 'clusters', () => {
+            map.getCanvas().style.cursor = '';
+          });
+        });
+    }
+  }, [mapReady, map, activeLayer]);
+
+  // 🔁 Sidebar'dan gelen seçim
+  useEffect(() => {
+    const handleZoomToDurak = (e) => {
+      const { enlem, boylam, durakAdi, durakId } = e.detail;
+      if (map) {
+        map.flyTo({
+          center: [boylam, enlem],
+          zoom: 17,
+          speed: 1.2
+        });
+
+        if (selectedMarker) {
+          selectedMarker.remove();
+        }
+
+        const popupHTML = `
+          <div style="font-family: 'Segoe UI'; color: black;">
+            <div style="font-weight: bold; font-size: 14px;">${durakAdi} (${durakId})</div>
+            <a href="https://www.google.com/maps/dir/?api=1&destination=${enlem},${boylam}" target="_blank" style="font-size: 13px; color: #2563eb;">
+              📍 Yol Tarifi Al
+            </a>
+          </div>
+        `;
+
+        const popup = new maplibregl.Popup({ offset: 15 })
+          .setLngLat([boylam, enlem])
+          .setHTML(popupHTML)
+          .addTo(map);
+
+        const marker = new maplibregl.Marker({ color: '#FF0000' })
+          .setLngLat([boylam, enlem])
+          .setPopup(popup)
+          .addTo(map);
+
+        setSelectedMarker(marker);
+      }
+    };
+
+    window.addEventListener('zoomToDurak', handleZoomToDurak);
+    return () => {
+      window.removeEventListener('zoomToDurak', handleZoomToDurak);
+    };
+  }, [map, selectedMarker]);
+
+  return (
+    <div style={{ width: '100vw', height: '100vh', position: 'relative' }}>
+      <Sidebar setActiveLayer={setActiveLayer} activeLayer={activeLayer} />
+      <div ref={mapRef} style={{ width: '100%', height: '100%' }} />
     </div>
   );
 }
