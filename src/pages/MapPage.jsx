@@ -32,15 +32,15 @@ export default function MapPage() {
     if (!map || !mapReady) return;
 
     const clearLayers = () => {
-      const layersToRemove = ['clusters', 'cluster-count', 'unclustered-point'];
-      layersToRemove.forEach(layerId => {
-        if (map.getLayer(layerId)) {
-          map.removeLayer(layerId);
-        }
+      const layerIds = ['clusters', 'cluster-count', 'unclustered-point', 'route-gidis', 'route-donus'];
+      const sourceIds = ['stops', 'route-gidis-source', 'route-donus-source'];
+
+      layerIds.forEach(id => {
+        if (map.getLayer(id)) map.removeLayer(id);
       });
-      if (map.getSource('stops')) {
-        map.removeSource('stops');
-      }
+      sourceIds.forEach(id => {
+        if (map.getSource(id)) map.removeSource(id);
+      });
     };
 
     clearLayers();
@@ -117,7 +117,6 @@ export default function MapPage() {
             }
           });
 
-          // 🔥 Tüm durak markerlarına popup ekle
           map.on('click', 'unclustered-point', (e) => {
             const f = e.features[0];
             const coordinates = f.geometry.coordinates.slice();
@@ -137,18 +136,10 @@ export default function MapPage() {
               .setHTML(popupHTML)
               .addTo(map);
           });
-
-          map.on('mouseenter', 'clusters', () => {
-            map.getCanvas().style.cursor = 'pointer';
-          });
-          map.on('mouseleave', 'clusters', () => {
-            map.getCanvas().style.cursor = '';
-          });
         });
     }
   }, [mapReady, map, activeLayer]);
 
-  // 🔁 Sidebar'dan gelen seçim
   useEffect(() => {
     const handleZoomToDurak = (e) => {
       const { enlem, boylam, durakAdi, durakId } = e.detail;
@@ -159,9 +150,7 @@ export default function MapPage() {
           speed: 1.2
         });
 
-        if (selectedMarker) {
-          selectedMarker.remove();
-        }
+        if (selectedMarker) selectedMarker.remove();
 
         const popupHTML = `
           <div style="font-family: 'Segoe UI'; color: black;">
@@ -187,10 +176,76 @@ export default function MapPage() {
     };
 
     window.addEventListener('zoomToDurak', handleZoomToDurak);
-    return () => {
-      window.removeEventListener('zoomToDurak', handleZoomToDurak);
-    };
+    return () => window.removeEventListener('zoomToDurak', handleZoomToDurak);
   }, [map, selectedMarker]);
+
+  useEffect(() => {
+    const handleDrawRoute = (e) => {
+      const { coordinates } = e.detail;
+      if (!map || !coordinates.length) return;
+
+      // clear existing routes
+      if (map.getLayer('route-gidis')) map.removeLayer('route-gidis');
+      if (map.getSource('route-gidis-source')) map.removeSource('route-gidis-source');
+      if (map.getLayer('route-donus')) map.removeLayer('route-donus');
+      if (map.getSource('route-donus-source')) map.removeSource('route-donus-source');
+
+      const gidisCoords = coordinates.filter(c => c.YON === '1' || c.YON === 1).map(c => [parseFloat(c.BOYLAM), parseFloat(c.ENLEM)]);
+      const donusCoords = coordinates.filter(c => c.YON === '2' || c.YON === 2).map(c => [parseFloat(c.BOYLAM), parseFloat(c.ENLEM)]);
+
+      if (gidisCoords.length) {
+        map.addSource('route-gidis-source', {
+          type: 'geojson',
+          data: {
+            type: 'Feature',
+            geometry: {
+              type: 'LineString',
+              coordinates: gidisCoords
+            }
+          }
+        });
+
+        map.addLayer({
+          id: 'route-gidis',
+          type: 'line',
+          source: 'route-gidis-source',
+          paint: {
+            'line-color': '#007bff',
+            'line-width': 4
+          }
+        });
+      }
+
+      if (donusCoords.length) {
+        map.addSource('route-donus-source', {
+          type: 'geojson',
+          data: {
+            type: 'Feature',
+            geometry: {
+              type: 'LineString',
+              coordinates: donusCoords
+            }
+          }
+        });
+
+        map.addLayer({
+          id: 'route-donus',
+          type: 'line',
+          source: 'route-donus-source',
+          paint: {
+            'line-color': '#dc3545',
+            'line-width': 4,
+            'line-dasharray': [2, 2]
+          }
+        });
+      }
+
+      map.flyTo({ center: gidisCoords[0] || donusCoords[0], zoom: 13 });
+    };
+
+    window.addEventListener('drawRoute', handleDrawRoute);
+    return () => window.removeEventListener('drawRoute', handleDrawRoute);
+  }, [map]);
 
   return (
     <div style={{ width: '100vw', height: '100vh', position: 'relative' }}>
