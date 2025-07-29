@@ -182,16 +182,16 @@ export default function MapPage() {
   useEffect(() => {
     const handleDrawRoute = (e) => {
       const { coordinates } = e.detail;
-      if (!map || !coordinates.length) return;
+      if (!map || !mapReady || !coordinates.length) return;
+      console.log('Çizilecek koordinatlar:', coordinates);
 
-      // clear existing routes
       if (map.getLayer('route-gidis')) map.removeLayer('route-gidis');
       if (map.getSource('route-gidis-source')) map.removeSource('route-gidis-source');
       if (map.getLayer('route-donus')) map.removeLayer('route-donus');
       if (map.getSource('route-donus-source')) map.removeSource('route-donus-source');
 
-      const gidisCoords = coordinates.filter(c => c.YON === '1' || c.YON === 1).map(c => [parseFloat(c.BOYLAM), parseFloat(c.ENLEM)]);
-      const donusCoords = coordinates.filter(c => c.YON === '2' || c.YON === 2).map(c => [parseFloat(c.BOYLAM), parseFloat(c.ENLEM)]);
+      const gidisCoords = coordinates.filter(c => c.yon === '1' || c.yon === 1).map(c => [parseFloat(c.boylam), parseFloat(c.enlem)]);
+      const donusCoords = coordinates.filter(c => c.yon === '2' || c.yon === 2).map(c => [parseFloat(c.boylam), parseFloat(c.enlem)]);
 
       if (gidisCoords.length) {
         map.addSource('route-gidis-source', {
@@ -245,7 +245,7 @@ export default function MapPage() {
 
     window.addEventListener('drawRoute', handleDrawRoute);
     return () => window.removeEventListener('drawRoute', handleDrawRoute);
-  }, [map]);
+  }, [map, mapReady]);
 
   return (
     <div style={{ width: '100vw', height: '100vh', position: 'relative' }}>

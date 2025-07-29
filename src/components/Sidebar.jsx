@@ -64,14 +64,62 @@ const Sidebar = ({ setActiveLayer, activeLayer }) => {
     h.HAT_NO.toString().includes(searchTerm)
   );
 
+  function haversineDistance(lat1, lon1, lat2, lon2) {
+    const toRad = (x) => (x * Math.PI) / 180;
+    const R = 6371e3;
+    const φ1 = toRad(lat1);
+    const φ2 = toRad(lat2);
+    const Δφ = toRad(lat2 - lat1);
+    const Δλ = toRad(lon2 - lon1);
+    const a =
+      Math.sin(Δφ / 2) * Math.sin(Δφ / 2) +
+      Math.cos(φ1) * Math.cos(φ2) *
+      Math.sin(Δλ / 2) * Math.sin(Δλ / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return R * c;
+  }
+
+  function matchStopsToRoute(routeCoords, duraklar, hatNo, maxDistance = 50) {
+    const matched = [];
+
+    for (const durak of duraklar) {
+      const lat = parseFloat(durak.ENLEM);
+      const lon = parseFloat(durak.BOYLAM);
+      const hatlar = durak.DURAKTAN_GECEN_HATLAR;
+
+      if (!hatlar || !hatlar.includes(hatNo)) continue;
+
+      for (const coord of routeCoords) {
+        const distance = haversineDistance(lat, lon, coord.enlem, coord.boylam);
+        if (distance <= maxDistance) {
+          matched.push(durak);
+          break;
+        }
+      }
+    }
+
+    return matched;
+  }
+
   const fetchGuzergah = (hatNo) => {
     setDirection('1');
-    fetch(`http://localhost:3001/api/guzergah/${hatNo}`)
+    fetch(`http://localhost:3001/api/hat-detay/${hatNo}`)
       .then(res => res.json())
       .then(data => {
-        setSelectedBusLine({ hatNo, duraklar: data });
+        const gidisKoordinatlari = data.guzergah
+          .filter(d => d.yon === '1' || d.yon === 1)
+          .map(d => ({ enlem: parseFloat(d.enlem), boylam: parseFloat(d.boylam) }));
+
+        const matchedStops = matchStopsToRoute(gidisKoordinatlari, duraklar, hatNo);
+
+        setSelectedBusLine({
+          hatNo: data.hat_no,
+          duraklar: matchedStops,
+          saatler: data.saatler
+        });
+
         const event = new CustomEvent("drawRoute", {
-          detail: { hatNo, coordinates: data }
+          detail: { hatNo: data.hat_no, coordinates: data.guzergah }
         });
         window.dispatchEvent(event);
       });
@@ -81,11 +129,25 @@ const Sidebar = ({ setActiveLayer, activeLayer }) => {
     setDirection(prev => {
       const next = prev === '1' ? '2' : '1';
       if (selectedBusLine) {
-        const filtered = selectedBusLine.duraklar.filter(d => d.YON === next || d.YON === parseInt(next));
-        const event = new CustomEvent("drawRoute", {
-          detail: { hatNo: selectedBusLine.hatNo, coordinates: filtered }
-        });
-        window.dispatchEvent(event);
+        fetch(`http://localhost:3001/api/hat-detay/${selectedBusLine.hatNo}`)
+          .then(res => res.json())
+          .then(data => {
+            const filteredCoords = data.guzergah
+              .filter(d => d.yon === next || d.yon === parseInt(next))
+              .map(d => ({ enlem: parseFloat(d.enlem), boylam: parseFloat(d.boylam) }));
+
+            const matched = matchStopsToRoute(filteredCoords, duraklar, selectedBusLine.hatNo);
+
+            setSelectedBusLine(prevLine => ({
+              ...prevLine,
+              duraklar: matched
+            }));
+
+            const event = new CustomEvent("drawRoute", {
+              detail: { hatNo: selectedBusLine.hatNo, coordinates: data.guzergah }
+            });
+            window.dispatchEvent(event);
+          });
       }
       return next;
     });
@@ -122,7 +184,6 @@ const Sidebar = ({ setActiveLayer, activeLayer }) => {
             }}
             style={styles.searchInput}
           />
-
           <div style={styles.list}>
             {filteredDuraklar.map((durak, idx) => (
               <React.Fragment key={idx}>
@@ -181,17 +242,21 @@ const Sidebar = ({ setActiveLayer, activeLayer }) => {
             {selectedBusLine && (
               <div style={styles.detailBox}>
                 <h4>Hat {selectedBusLine.hatNo} Güzergahı</h4>
-                <button onClick={switchDirection} style={{ marginBottom: '8px', padding: '4px 8px' }}>
+                <button onClick={switchDirection} style={{ marginBottom: '8px', padding: '4px 8px', backgroundColor: '#111', color: 'white', borderRadius: '6px' }}>
                   Gidiş/Dönüş Değiştir (Şu an: {direction === '1' ? 'Gidiş' : 'Dönüş'})
                 </button>
-                <div style={{ maxHeight: '200px', overflowY: 'auto' }}>
-                  {selectedBusLine.duraklar
-                    .filter(d => d.YON === direction || d.YON === parseInt(direction))
-                    .map((durak, idx) => (
-                      <div key={idx}>
-                        {idx + 1}. Durak - Enlem: {durak.ENLEM}, Boylam: {durak.BOYLAM}
-                      </div>
-                    ))}
+                <div style={{ maxHeight: '160px', overflowY: 'auto', marginBottom: '8px' }}>
+                  {selectedBusLine.duraklar.map((durak, idx) => (
+                    <div key={idx}>
+                      {idx + 1}. Durak: {durak.DURAK_ADI} ({durak.DURAK_ID})
+                    </div>
+                  ))}
+                </div>
+                <h5 style={{ fontWeight: 'bold', marginBottom: '4px' }}>Kalkış Saatleri ({direction === '1' ? 'Gidiş' : 'Dönüş'})</h5>
+                <div style={{ fontSize: '13px', lineHeight: '1.4', maxHeight: '100px', overflowY: 'auto' }}>
+                  {(direction === '1' ? selectedBusLine.saatler.gidis : selectedBusLine.saatler.donus).map((saat, idx) => (
+                    <span key={idx}>{saat} • </span>
+                  ))}
                 </div>
               </div>
             )}
