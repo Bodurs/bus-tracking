@@ -56,7 +56,7 @@ export default function MapPage() {
         setHasZoomedToStops(true);
       }
 
-      fetch('http://localhost:3001/api/uzak-duraklar')
+      fetch('http://localhost:3001/api/stops')
         .then(res => res.json())
         .then(data => {
           const geojson = {
@@ -65,87 +65,94 @@ export default function MapPage() {
               type: 'Feature',
               geometry: {
                 type: 'Point',
-                coordinates: [parseFloat(stop.BOYLAM), parseFloat(stop.ENLEM)]
+                coordinates: [parseFloat(stop.stop_lon), parseFloat(stop.stop_lat)]
               },
               properties: {
-                durakKodu: stop.DURAK_ID?.toString() || '',
-                name: stop.DURAK_ADI || '',
-                hatlar: stop.DURAKTAN_GECEN_HATLAR || ''
+                durakKodu: stop.stop_id?.toString() || '',
+                name: stop.stop_name || '',
+                hatlar: stop.DURAKTAN_GECEN_HATLAR || '' // Eğer varsa backend'de bu alan yoksa kaldırabilirsin
               }
             }))
           };
 
-          map.addSource('stops', {
-            type: 'geojson',
-            data: geojson,
-            cluster: true,
-            clusterMaxZoom: 14,
-            clusterRadius: 50
-          });
+          if (map.getSource('stops')) {
+            map.getSource('stops').setData(geojson);
+          } else {
+            map.addSource('stops', {
+              type: 'geojson',
+              data: geojson,
+              cluster: true,
+              clusterMaxZoom: 14,
+              clusterRadius: 50
+            });
 
-          map.addLayer({
-            id: 'clusters',
-            type: 'circle',
-            source: 'stops',
-            filter: ['has', 'point_count'],
-            paint: {
-              'circle-color': '#1E90FF',
-              'circle-radius': ['step', ['get', 'point_count'], 20, 10, 30, 30, 40]
-            }
-          });
+            map.addLayer({
+              id: 'clusters',
+              type: 'circle',
+              source: 'stops',
+              filter: ['has', 'point_count'],
+              paint: {
+                'circle-color': '#1E90FF',
+                'circle-radius': ['step', ['get', 'point_count'], 20, 10, 30, 30, 40]
+              }
+            });
 
-          map.addLayer({
-            id: 'cluster-count',
-            type: 'symbol',
-            source: 'stops',
-            filter: ['has', 'point_count'],
-            layout: {
-              'text-field': '{point_count_abbreviated}',
-              'text-font': ['Open Sans Bold'],
-              'text-size': 12
-            }
-          });
+            map.addLayer({
+              id: 'cluster-count',
+              type: 'symbol',
+              source: 'stops',
+              filter: ['has', 'point_count'],
+              layout: {
+                'text-field': '{point_count_abbreviated}',
+                'text-font': ['Open Sans Bold'],
+                'text-size': 12
+              }
+            });
 
-          map.addLayer({
-            id: 'unclustered-point',
-            type: 'circle',
-            source: 'stops',
-            filter: ['!', ['has', 'point_count']],
-            paint: {
-              'circle-color': '#00CED1',
-              'circle-radius': 6
-            }
-          });
+            map.addLayer({
+              id: 'unclustered-point',
+              type: 'circle',
+              source: 'stops',
+              filter: ['!', ['has', 'point_count']],
+              paint: {
+                'circle-color': '#00CED1',
+                'circle-radius': 6
+              }
+            });
 
-          map.on('click', 'unclustered-point', (e) => {
-            const f = e.features[0];
-            const coordinates = f.geometry.coordinates.slice();
-            const { name, durakKodu } = f.properties;
+            map.on('click', 'unclustered-point', (e) => {
+              const f = e.features[0];
+              const coordinates = f.geometry.coordinates.slice();
+              const { name, durakKodu } = f.properties;
 
-            const popupHTML = `
-              <div style="font-family: 'Segoe UI'; color: black;">
-                <div style="font-weight: bold; font-size: 14px;">${name} (${durakKodu})</div>
-                <a href="https://www.google.com/maps/dir/?api=1&destination=${coordinates[1]},${coordinates[0]}" target="_blank" style="font-size: 13px; color: #2563eb;">
-                  📍 Yol Tarifi Al
-                </a>
-              </div>
-            `;
+              const popupHTML = `
+                <div style="font-family: 'Segoe UI'; color: black;">
+                  <div style="font-weight: bold; font-size: 14px;">${name} (${durakKodu})</div>
+                  <a href="https://www.google.com/maps/dir/?api=1&destination=${coordinates[1]},${coordinates[0]}" target="_blank" style="font-size: 13px; color: #2563eb;">
+                    📍 Yol Tarifi Al
+                  </a>
+                </div>
+              `;
 
-            new maplibregl.Popup({ offset: 15 })
-              .setLngLat(coordinates)
-              .setHTML(popupHTML)
-              .addTo(map);
-          });
+              new maplibregl.Popup({ offset: 15 })
+                .setLngLat(coordinates)
+                .setHTML(popupHTML)
+                .addTo(map);
+            });
+          }
+        })
+        .catch(err => {
+          console.error('Duraklar yüklenirken hata:', err);
         });
     }
-  }, [mapReady, map, activeLayer]);
+  }, [mapReady, map, activeLayer, hasZoomedToStops]);
 
   useEffect(() => {
     const handleZoomToDurak = (e) => {
-      const { enlem, boylam, durakAdi, durakId } = e.detail;
+      const { lat, lon, durakAdi, durakId } = e.detail;
       if (map) {
         map.flyTo({
-          center: [boylam, enlem],
+          center: [lon, lat],
           zoom: 17,
           speed: 1.2
         });
@@ -155,19 +162,19 @@ export default function MapPage() {
         const popupHTML = `
           <div style="font-family: 'Segoe UI'; color: black;">
             <div style="font-weight: bold; font-size: 14px;">${durakAdi} (${durakId})</div>
-            <a href="https://www.google.com/maps/dir/?api=1&destination=${enlem},${boylam}" target="_blank" style="font-size: 13px; color: #2563eb;">
+            <a href="https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}" target="_blank" style="font-size: 13px; color: #2563eb;">
               📍 Yol Tarifi Al
             </a>
           </div>
         `;
 
         const popup = new maplibregl.Popup({ offset: 15 })
-          .setLngLat([boylam, enlem])
+          .setLngLat([lon, lat])
           .setHTML(popupHTML)
           .addTo(map);
 
         const marker = new maplibregl.Marker({ color: '#FF0000' })
-          .setLngLat([boylam, enlem])
+          .setLngLat([lon, lat])
           .setPopup(popup)
           .addTo(map);
 
@@ -183,7 +190,6 @@ export default function MapPage() {
     const handleDrawRoute = (e) => {
       const { coordinates } = e.detail;
       if (!map || !mapReady || !coordinates.length) return;
-      console.log('Çizilecek koordinatlar:', coordinates);
 
       if (map.getLayer('route-gidis')) map.removeLayer('route-gidis');
       if (map.getSource('route-gidis-source')) map.removeSource('route-gidis-source');

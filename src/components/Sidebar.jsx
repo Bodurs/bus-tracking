@@ -16,7 +16,7 @@ const Sidebar = ({ setActiveLayer, activeLayer }) => {
   const [hatlar, setHatlar] = useState([]);
   const [selectedBusLine, setSelectedBusLine] = useState(null);
   const [direction, setDirection] = useState('1');
-  const [duyurular, setDuyurular] = useState([]);
+  const [duyurular, setDuyurular] = useState([]); // Eğer yoksa kaldırabilirsin
   const panelRef = useRef(null);
 
   const menuItems = [
@@ -30,17 +30,23 @@ const Sidebar = ({ setActiveLayer, activeLayer }) => {
 
   useEffect(() => {
     if (active === 'map') {
-      fetch('http://localhost:3001/api/uzak-duraklar')
+      // Yeni backend endpoint
+      fetch('http://localhost:3001/api/stops')
         .then(res => res.json())
-        .then(data => setDuraklar(data));
+        .then(data => setDuraklar(data))
+        .catch(() => setDuraklar([]));
     } else if (active === 'bus') {
-      fetch("http://localhost:3001/api/hatlar")
+      // Hatlar artık route olarak backend'de olabilir
+      fetch('http://localhost:3001/api/routes')
         .then(res => res.json())
-        .then(data => setHatlar(data));
+        .then(data => setHatlar(data))
+        .catch(() => setHatlar([]));
     } else if (active === 'announcements') {
-      fetch("http://localhost:3001/api/duyurular")
+      // Eğer backendde yoksa burayı kaldır veya kendi endpointini yaz
+      fetch('http://localhost:3001/api/duyurular')
         .then(res => res.json())
-        .then(data => setDuyurular(data));
+        .then(data => setDuyurular(data))
+        .catch(() => setDuyurular([]));
     }
   }, [active]);
 
@@ -56,12 +62,12 @@ const Sidebar = ({ setActiveLayer, activeLayer }) => {
     }
   };
 
-  const filteredDuraklar = duraklar.filter((d) =>
-    d.DURAK_ADI.toLowerCase().includes(searchTerm.toLowerCase())
+  const filteredDuraklar = duraklar.filter(d =>
+    d.stop_name?.toLowerCase().includes(searchTerm.toLowerCase()) // Durak alan adı backend’ine göre değişebilir
   );
 
-  const filteredHatlar = hatlar.filter((h) =>
-    h.HAT_NO.toString().includes(searchTerm)
+  const filteredHatlar = hatlar.filter(h =>
+    h.route_short_name?.toString().includes(searchTerm)
   );
 
   function haversineDistance(lat1, lon1, lat2, lon2) {
@@ -79,47 +85,48 @@ const Sidebar = ({ setActiveLayer, activeLayer }) => {
     return R * c;
   }
 
-  function matchStopsToRoute(routeCoords, duraklar, hatNo, maxDistance = 50) {
+  function matchStopsToRoute(routeCoords, duraklar, routeId, maxDistance = 50) {
     const matched = [];
 
     for (const durak of duraklar) {
-      const lat = parseFloat(durak.ENLEM);
-      const lon = parseFloat(durak.BOYLAM);
-      const hatlar = durak.DURAKTAN_GECEN_HATLAR;
+      const lat = parseFloat(durak.stop_lat);
+      const lon = parseFloat(durak.stop_lon);
+      // Eğer backendde duraktan geçen hatlar alanı varsa kullan, yoksa kaldır
+      const hatlar = durak.routes_passing; // örnek backend alanı
 
-      if (!hatlar || !hatlar.includes(hatNo)) continue;
+      if (!hatlar || !hatlar.includes(routeId)) continue;
 
       for (const coord of routeCoords) {
-        const distance = haversineDistance(lat, lon, coord.enlem, coord.boylam);
+        const distance = haversineDistance(lat, lon, coord.lat, coord.lon);
         if (distance <= maxDistance) {
           matched.push(durak);
           break;
         }
       }
     }
-
     return matched;
   }
 
-  const fetchGuzergah = (hatNo) => {
+  const fetchGuzergah = (route_id) => {
     setDirection('1');
-    fetch(`http://localhost:3001/api/hat-detay/${hatNo}`)
+    fetch(`http://localhost:3001/api/trips/${route_id}`)
       .then(res => res.json())
       .then(data => {
-        const gidisKoordinatlari = data.guzergah
-          .filter(d => d.yon === '1' || d.yon === 1)
-          .map(d => ({ enlem: parseFloat(d.enlem), boylam: parseFloat(d.boylam) }));
+        // Backend’in döndürdüğü güzergah yapısına göre düzenle
+        const gidisKoordinatlari = data
+          .filter(d => d.direction_id === 0)
+          .map(d => ({ lat: parseFloat(d.stop_lat), lon: parseFloat(d.stop_lon) }));
 
-        const matchedStops = matchStopsToRoute(gidisKoordinatlari, duraklar, hatNo);
+        const matchedStops = matchStopsToRoute(gidisKoordinatlari, duraklar, route_id);
 
         setSelectedBusLine({
-          hatNo: data.hat_no,
+          route_id,
           duraklar: matchedStops,
-          saatler: data.saatler
+          saatler: {} // Saatler backendde varsa ekle
         });
 
         const event = new CustomEvent("drawRoute", {
-          detail: { hatNo: data.hat_no, coordinates: data.guzergah }
+          detail: { route_id, coordinates: data }
         });
         window.dispatchEvent(event);
       });
@@ -129,14 +136,14 @@ const Sidebar = ({ setActiveLayer, activeLayer }) => {
     setDirection(prev => {
       const next = prev === '1' ? '2' : '1';
       if (selectedBusLine) {
-        fetch(`http://localhost:3001/api/hat-detay/${selectedBusLine.hatNo}`)
+        fetch(`http://localhost:3001/api/trips/${selectedBusLine.route_id}`)
           .then(res => res.json())
           .then(data => {
-            const filteredCoords = data.guzergah
-              .filter(d => d.yon === next || d.yon === parseInt(next))
-              .map(d => ({ enlem: parseFloat(d.enlem), boylam: parseFloat(d.boylam) }));
+            const filteredCoords = data
+              .filter(d => d.direction_id === (next === '1' ? 0 : 1))
+              .map(d => ({ lat: parseFloat(d.stop_lat), lon: parseFloat(d.stop_lon) }));
 
-            const matched = matchStopsToRoute(filteredCoords, duraklar, selectedBusLine.hatNo);
+            const matched = matchStopsToRoute(filteredCoords, duraklar, selectedBusLine.route_id);
 
             setSelectedBusLine(prevLine => ({
               ...prevLine,
@@ -144,7 +151,7 @@ const Sidebar = ({ setActiveLayer, activeLayer }) => {
             }));
 
             const event = new CustomEvent("drawRoute", {
-              detail: { hatNo: selectedBusLine.hatNo, coordinates: data.guzergah }
+              detail: { route_id: selectedBusLine.route_id, coordinates: data }
             });
             window.dispatchEvent(event);
           });
@@ -173,7 +180,7 @@ const Sidebar = ({ setActiveLayer, activeLayer }) => {
 
       {active === 'map' && (
         <div ref={panelRef} style={styles.floatingPanel}>
-          <h3 style={styles.title}>Durak Ara</h3>
+          <h3 style={styles.title}>Durak Arayın</h3>
           <input
             type="text"
             placeholder="Durak adı gir..."
@@ -193,23 +200,23 @@ const Sidebar = ({ setActiveLayer, activeLayer }) => {
                     setSelectedDurak(durak);
                     const event = new CustomEvent('zoomToDurak', {
                       detail: {
-                        enlem: parseFloat(durak.ENLEM),
-                        boylam: parseFloat(durak.BOYLAM),
-                        durakAdi: durak.DURAK_ADI,
-                        durakId: durak.DURAK_ID
+                        lat: parseFloat(durak.stop_lat),
+                        lon: parseFloat(durak.stop_lon),
+                        durakAdi: durak.stop_name,
+                        durakId: durak.stop_id
                       }
                     });
                     window.dispatchEvent(event);
                   }}
                 >
-                  📍 {durak.DURAK_ADI} ({durak.DURAK_ID})
+                  📍 {durak.stop_name} ({durak.stop_id})
                 </div>
 
-                {selectedDurak && selectedDurak.DURAK_ID === durak.DURAK_ID && (
+                {selectedDurak && selectedDurak.stop_id === durak.stop_id && (
                   <div style={styles.detailBox}>
-                    <h4>{selectedDurak.DURAK_ADI} ({selectedDurak.DURAK_ID})</h4>
-                    <div><strong>Geçen Hatlar:</strong></div>
-                    <div>{selectedDurak.DURAKTAN_GECEN_HATLAR || 'Bilgi yok'}</div>
+                    <h4>{selectedDurak.stop_name} ({selectedDurak.stop_id})</h4>
+                    <div><strong>Duraktan Geçen Hatlar:</strong></div>
+                    <div>{selectedDurak.routes_passing || 'Bilgi yok'}</div>
                   </div>
                 )}
               </React.Fragment>
@@ -220,43 +227,48 @@ const Sidebar = ({ setActiveLayer, activeLayer }) => {
 
       {active === 'bus' && (
         <div style={styles.floatingPanel}>
-          <h3 style={styles.title}>Otobüs Hattı Ara</h3>
+          <h3 style={styles.title}>Otobüs Hatları</h3>
           <input
             type="text"
-            placeholder="Hat no gir (örn: 23)"
+            placeholder="Hat arayın (örn: 23)"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             style={styles.searchInput}
           />
           <div style={styles.list}>
-            {filteredHatlar.map((hat, idx) => (
-              <div
-                key={idx}
-                style={styles.item}
-                onClick={() => fetchGuzergah(hat.HAT_NO)}
-              >
-                🚌 Hat {hat.HAT_NO} - {hat.HAT_ADI}
-              </div>
-            ))}
+           {filteredHatlar.map((hat, idx) => (
+             <div
+               key={idx}
+               style={{
+                 ...styles.item,
+                 display: 'flex',
+                 alignItems: 'center'
+               }}
+               onClick={() => fetchGuzergah(hat.route_short_name)}
+             >
+               <FaBusAlt style={{ color: 'red', marginRight: '8px' }} />
+               <span>{hat.route_short_name || hat.route_long_name}</span>
+             </div>
+           ))}
 
             {selectedBusLine && (
               <div style={styles.detailBox}>
-                <h4>Hat {selectedBusLine.hatNo} Güzergahı</h4>
-                <button onClick={switchDirection} style={{ marginBottom: '8px', padding: '4px 8px', backgroundColor: '#111', color: 'white', borderRadius: '6px' }}>
+                <h4>Hat {selectedBusLine.route_short_name} Güzergahı</h4>
+                <button onClick={switchDirection}  style={{marginBottom: '8px', padding: '4px 8px',backgroundColor: direction === '1' ? '#2563eb' : '#6b7280',color: 'white',borderRadius: '6px',border: 'none',fontWeight: 'bold',cursor: 'pointer' }}>
                   Gidiş/Dönüş Değiştir (Şu an: {direction === '1' ? 'Gidiş' : 'Dönüş'})
                 </button>
                 <div style={{ maxHeight: '160px', overflowY: 'auto', marginBottom: '8px' }}>
                   {selectedBusLine.duraklar.map((durak, idx) => (
                     <div key={idx}>
-                      {idx + 1}. Durak: {durak.DURAK_ADI} ({durak.DURAK_ID})
+                      {idx + 1}. Durak: {durak.stop_name} ({durak.stop_id})
                     </div>
                   ))}
                 </div>
                 <h5 style={{ fontWeight: 'bold', marginBottom: '4px' }}>Kalkış Saatleri ({direction === '1' ? 'Gidiş' : 'Dönüş'})</h5>
                 <div style={{ fontSize: '13px', lineHeight: '1.4', maxHeight: '100px', overflowY: 'auto' }}>
-                  {(direction === '1' ? selectedBusLine.saatler.gidis : selectedBusLine.saatler.donus).map((saat, idx) => (
+                  {(direction === '1' ? selectedBusLine.saatler.gidis : selectedBusLine.saatler.donus)?.map((saat, idx) => (
                     <span key={idx}>{saat} • </span>
-                  ))}
+                  )) || 'Saat bilgisi yok'}
                 </div>
               </div>
             )}
@@ -274,7 +286,7 @@ const Sidebar = ({ setActiveLayer, activeLayer }) => {
               {duyurular.map((d, i) => (
                 <div key={i} style={styles.card}>
                   <div style={{ fontWeight: 'bold', color: '#1e40af', marginBottom: '6px' }}>
-                    🚌 Hat {d.HAT_NO}
+                    🚌  {d.HAT_NO}
                   </div>
                   <div style={{ fontSize: '14px', color: '#111827', marginBottom: '4px' }}>
                     {d.BASLIK}
@@ -299,7 +311,7 @@ const styles = {
     left: 0,
     height: '100vh',
     width: '60px',
-    backgroundColor: '#1f2937',
+    backgroundColor: '#323843ff',
     paddingTop: '20px',
     display: 'flex',
     flexDirection: 'column',
@@ -339,13 +351,16 @@ const styles = {
     color: '#111827'
   },
   searchInput: {
-    width: '100%',
-    height: '32px',
-    borderRadius: '6px',
-    border: '1px solid #ccc',
-    padding: '6px 10px',
-    marginBottom: '12px',
-    fontSize: '14px'
+    width: '85%',
+    height: '28px',
+    borderRadius: '10px',
+    border: '5px solid #ccc',
+    padding: '4px 5px',
+    marginBottom: '18px',
+    fontSize: '14px',
+    display: 'block',
+    color: 'black',
+    backgroundColor: '#f9f9f9ff'
   },
   list: {
     display: 'flex',
@@ -353,20 +368,22 @@ const styles = {
     gap: '10px'
   },
   item: {
-    backgroundColor: '#9b9fa5ff',
+    backgroundColor: '#e7e9ebff',
     padding: '10px',
-    borderRadius: '10px',
+    borderRadius: '5px',
     fontSize: '14px',
     cursor: 'default',
     overflow: 'hidden',
+    color: 'black',
     whiteSpace: 'normal'
   },
   detailBox: {
     marginTop: '4px',
     padding: '12px',
-    backgroundColor: '#9b9fa5ff',
+    backgroundColor: '#e7e9ebff',
     borderRadius: '10px',
     fontFamily: 'Segoe UI',
+    color: 'black',
     fontSize: '14px'
   },
   card: {
