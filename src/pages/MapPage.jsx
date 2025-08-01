@@ -6,6 +6,7 @@ import Sidebar from '../components/Sidebar';
 export default function MapPage() {
   const mapRef = useRef(null);
   const [map, setMap] = useState(null);
+  const [routePopup, setRoutePopup] = useState(null);
   const [activeLayer, setActiveLayer] = useState('home');
   const [mapReady, setMapReady] = useState(false);
   const [selectedMarker, setSelectedMarker] = useState(null);
@@ -27,10 +28,80 @@ export default function MapPage() {
 
     return () => newMap.remove();
   }, []);
+useEffect(() => {
+  const handleShowRouteResult = (e) => {
+    const data = e.detail;
+    if (!map) return;
+
+    if (routePopup) {
+      routePopup.remove();
+      setRoutePopup(null);
+    }
+
+    if (!data.route || data.route.length === 0) {
+      return;
+    }
+
+    
+    const firstStop = data.route[0];
+    const centerLngLat = [firstStop.lon ?? firstStop.boylam, firstStop.lat ?? firstStop.enlem];
+    if (centerLngLat) {
+      map.flyTo({ center: centerLngLat, zoom: 14 });
+    }
+
+
+    let routeHtml = '<div style="font-family: Segoe UI; max-width: 300px; color: black;">';
+    routeHtml += `<strong>Rota Bilgisi</strong><br/>`;
+    if (data.userMessage) {
+      routeHtml += `<small style="color:gray;">${data.userMessage}</small><br/><br/>`;
+    }
+
+    routeHtml += '<ol style="padding-left: 20px; margin: 0;">';
+
+    data.route.forEach((step, i) => {
+    
+      let actionIcon = '';
+      if (step.action === 'binis') actionIcon = '🟢'; 
+      else if (step.action === 'inis') actionIcon = '🔴'; 
+      else if (step.action === 'aktarma') actionIcon = '🔄';
+
+      
+      const hatlar = (step.busLines && step.busLines.length > 0) ? step.busLines.join(', ') : 'Yok';
+
+      routeHtml += `
+        <li style="margin-bottom: 8px;">
+          <div style="font-weight: bold; font-size: 14px;">
+            ${actionIcon} ${step.stopName} (${step.stopId || ''})
+          </div>
+          <div style="font-size: 13px; color: #444;">
+            Hatlar: ${hatlar} <br/>
+            Varış: ${step.arrivalTime || '-'} - Kalkış: ${step.departureTime || '-'}
+          </div>
+          <a href="https://www.google.com/maps/dir/?api=1&destination=${step.lat},${step.lon}" target="_blank" style="font-size: 12px; color: #2563eb; margin-top: 2px; display: inline-block;">
+            📍 Yol Tarifi Al
+          </a>
+        </li>
+      `;
+    });
+
+    routeHtml += '</ol></div>';
+
+    const popup = new maplibregl.Popup({ offset: 15 })
+      .setLngLat(centerLngLat)
+      .setHTML(routeHtml)
+      .addTo(map);
+
+    setRoutePopup(popup);
+  };
+
+  window.addEventListener('showRouteResult', handleShowRouteResult);
+  return () => window.removeEventListener('showRouteResult', handleShowRouteResult);
+}, [map, routePopup]);
 
   useEffect(() => {
     if (!map || !mapReady) return;
 
+   
     const clearLayers = () => {
       const layerIds = ['clusters', 'cluster-count', 'unclustered-point', 'route-gidis', 'route-donus'];
       const sourceIds = ['stops', 'route-gidis-source', 'route-donus-source'];
@@ -70,7 +141,7 @@ export default function MapPage() {
               properties: {
                 durakKodu: stop.stop_id?.toString() || '',
                 name: stop.stop_name || '',
-                hatlar: stop.DURAKTAN_GECEN_HATLAR || '' // Eğer varsa backend'de bu alan yoksa kaldırabilirsin
+                hatlar: stop.routes_passing || ''
               }
             }))
           };
@@ -86,60 +157,78 @@ export default function MapPage() {
               clusterRadius: 50
             });
 
-            map.addLayer({
-              id: 'clusters',
-              type: 'circle',
-              source: 'stops',
-              filter: ['has', 'point_count'],
-              paint: {
-                'circle-color': '#1E90FF',
-                'circle-radius': ['step', ['get', 'point_count'], 20, 10, 30, 30, 40]
-              }
-            });
+            if (!map.getLayer('clusters')) {
+              map.addLayer({
+                id: 'clusters',
+                type: 'circle',
+                source: 'stops',
+                filter: ['has', 'point_count'],
+                paint: {
+                  'circle-color': '#1E90FF',
+                  'circle-radius': ['step', ['get', 'point_count'], 20, 10, 30, 30, 40]
+                }
+              });
+            }
 
-            map.addLayer({
-              id: 'cluster-count',
-              type: 'symbol',
-              source: 'stops',
-              filter: ['has', 'point_count'],
-              layout: {
-                'text-field': '{point_count_abbreviated}',
-                'text-font': ['Open Sans Bold'],
-                'text-size': 12
-              }
-            });
+            if (!map.getLayer('cluster-count')) {
+              map.addLayer({
+                id: 'cluster-count',
+                type: 'symbol',
+                source: 'stops',
+                filter: ['has', 'point_count'],
+                layout: {
+                  'text-field': '{point_count_abbreviated}',
+                  'text-font': ['Open Sans Bold'],
+                  'text-size': 12
+                }
+              });
+            }
 
-            map.addLayer({
-              id: 'unclustered-point',
-              type: 'circle',
-              source: 'stops',
-              filter: ['!', ['has', 'point_count']],
-              paint: {
-                'circle-color': '#00CED1',
-                'circle-radius': 6
-              }
-            });
-
-            map.on('click', 'unclustered-point', (e) => {
-              const f = e.features[0];
-              const coordinates = f.geometry.coordinates.slice();
-              const { name, durakKodu } = f.properties;
-
-              const popupHTML = `
-                <div style="font-family: 'Segoe UI'; color: black;">
-                  <div style="font-weight: bold; font-size: 14px;">${name} (${durakKodu})</div>
-                  <a href="https://www.google.com/maps/dir/?api=1&destination=${coordinates[1]},${coordinates[0]}" target="_blank" style="font-size: 13px; color: #2563eb;">
-                    📍 Yol Tarifi Al
-                  </a>
-                </div>
-              `;
-
-              new maplibregl.Popup({ offset: 15 })
-                .setLngLat(coordinates)
-                .setHTML(popupHTML)
-                .addTo(map);
-            });
+            if (!map.getLayer('unclustered-point')) {
+              map.addLayer({
+                id: 'unclustered-point',
+                type: 'circle',
+                source: 'stops',
+                filter: ['!', ['has', 'point_count']],
+                paint: {
+                  'circle-color': '#00CED1',
+                  'circle-radius': 6
+                }
+              });
+            }
           }
+
+        
+          map.on('click', 'unclustered-point', (e) => {
+            const f = e.features[0];
+            const coordinates = f.geometry.coordinates.slice();
+            const { name, durakKodu, hatlar } = f.properties;
+
+            const popupHTML = `
+              <div style="font-family: 'Segoe UI'; color: black;">
+                <div style="font-weight: bold; font-size: 14px;">${name} (${durakKodu})</div>
+                <div style="font-size: 13px; margin-top: 4px;">
+                  <strong>Gecen Hatlar:</strong> ${hatlar || 'Yok'}
+                </div>
+                <a href="https://www.google.com/maps/dir/?api=1&destination=${coordinates[1]},${coordinates[0]}" target="_blank" style="font-size: 13px; color: #2563eb; margin-top: 4px; display: block;">
+                  📍 Yol Tarifi Al
+                </a>
+              </div>
+            `;
+
+            new maplibregl.Popup({ offset: 15 })
+              .setLngLat(coordinates)
+              .setHTML(popupHTML)
+              .addTo(map);
+          });
+
+          
+          map.on('mouseenter', 'unclustered-point', () => {
+            map.getCanvas().style.cursor = 'pointer';
+          });
+          map.on('mouseleave', 'unclustered-point', () => {
+            map.getCanvas().style.cursor = '';
+          });
         })
         .catch(err => {
           console.error('Duraklar yüklenirken hata:', err);
@@ -147,6 +236,7 @@ export default function MapPage() {
     }
   }, [mapReady, map, activeLayer, hasZoomedToStops]);
 
+  
   useEffect(() => {
     const handleZoomToDurak = (e) => {
       const { lat, lon, durakAdi, durakId } = e.detail;
@@ -186,67 +276,75 @@ export default function MapPage() {
     return () => window.removeEventListener('zoomToDurak', handleZoomToDurak);
   }, [map, selectedMarker]);
 
+  
   useEffect(() => {
     const handleDrawRoute = (e) => {
-      const { coordinates } = e.detail;
-      if (!map || !mapReady || !coordinates.length) return;
+      const { points, direction } = e.detail;
+      if (!map || !mapReady || !points || points.length === 0) return;
 
+      
       if (map.getLayer('route-gidis')) map.removeLayer('route-gidis');
       if (map.getSource('route-gidis-source')) map.removeSource('route-gidis-source');
       if (map.getLayer('route-donus')) map.removeLayer('route-donus');
       if (map.getSource('route-donus-source')) map.removeSource('route-donus-source');
 
-      const gidisCoords = coordinates.filter(c => c.yon === '1' || c.yon === 1).map(c => [parseFloat(c.boylam), parseFloat(c.enlem)]);
-      const donusCoords = coordinates.filter(c => c.yon === '2' || c.yon === 2).map(c => [parseFloat(c.boylam), parseFloat(c.enlem)]);
+      
+      const gidisCoords = points
+        .filter(p => p.yon === '0' || p.yon === 0)
+        .map(p => [parseFloat(p.boylam ?? p.lon ?? p.longitude), parseFloat(p.enlem ?? p.lat ?? p.latitude)]);
 
-      if (gidisCoords.length) {
+      const donusCoords = points
+        .filter(p => p.yon === '1' || p.yon === 1)
+        .map(p => [parseFloat(p.boylam ?? p.lon ?? p.longitude), parseFloat(p.enlem ?? p.lat ?? p.latitude)]);
+
+      if (gidisCoords.length > 0) {
         map.addSource('route-gidis-source', {
           type: 'geojson',
           data: {
             type: 'Feature',
-            geometry: {
-              type: 'LineString',
-              coordinates: gidisCoords
-            }
+            geometry: { type: 'LineString', coordinates: gidisCoords }
           }
         });
-
         map.addLayer({
           id: 'route-gidis',
           type: 'line',
           source: 'route-gidis-source',
           paint: {
-            'line-color': '#007bff',
+            'line-color': '#607c12ff',
             'line-width': 4
           }
         });
       }
 
-      if (donusCoords.length) {
+      if (donusCoords.length > 0) {
         map.addSource('route-donus-source', {
           type: 'geojson',
           data: {
             type: 'Feature',
-            geometry: {
-              type: 'LineString',
-              coordinates: donusCoords
-            }
+            geometry: { type: 'LineString', coordinates: donusCoords }
           }
         });
-
         map.addLayer({
           id: 'route-donus',
           type: 'line',
           source: 'route-donus-source',
           paint: {
-            'line-color': '#dc3545',
+            'line-color': '#87041cff',
             'line-width': 4,
-            'line-dasharray': [2, 2]
+            'line-dasharray': [1, 1]
           }
         });
       }
 
-      map.flyTo({ center: gidisCoords[0] || donusCoords[0], zoom: 13 });
+     
+      const centerCoord = direction === 0 ? gidisCoords[0] : donusCoords[0];
+      if (centerCoord) {
+        map.flyTo({
+          center: centerCoord,
+          zoom: 13,
+          speed: 1.4
+        });
+      }
     };
 
     window.addEventListener('drawRoute', handleDrawRoute);
