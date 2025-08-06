@@ -4,9 +4,10 @@ import {
   FaMapMarkedAlt,
   FaBusAlt,
   FaRoute,
-  FaMoon
+  FaMoon,
+  FaClock
 } from 'react-icons/fa';
-import { MdNotificationsActive, MdSwapHoriz } from 'react-icons/md';
+import { MdNotificationsActive, MdSwapHoriz, MdRefresh } from 'react-icons/md';
 
 const Sidebar = ({ setActiveLayer, activeLayer }) => {
   const [active, setActive] = useState('home');
@@ -15,39 +16,58 @@ const Sidebar = ({ setActiveLayer, activeLayer }) => {
   const [selectedDurak, setSelectedDurak] = useState(null);
   const [hatlar, setHatlar] = useState([]);
   const [selectedBusLine, setSelectedBusLine] = useState(null);
-  const [direction, setDirection] = useState(0); // 0 = gidiş, 1 = dönüş
+  const [direction, setDirection] = useState(0);
   const [duyurular, setDuyurular] = useState([]);
   const panelRef = useRef(null);
   const [selectedRoutePoints, setSelectedRoutePoints] = useState([]);
+  const [isMobile, setIsMobile] = useState(false);
+  const [isPanelOpen, setIsPanelOpen] = useState(false);
 
-  
+  // Yeni state'ler - Otobüs takip için
+  const [busArrivals, setBusArrivals] = useState([]);
+  const [selectedStopForTracking, setSelectedStopForTracking] = useState(null);
+  const [busTrackingLoading, setBusTrackingLoading] = useState(false);
+  const [lastUpdate, setLastUpdate] = useState(null);
+  const [autoRefresh, setAutoRefresh] = useState(false);
+
   const [startAddress, setStartAddress] = useState('');
   const [endAddress, setEndAddress] = useState('');
   const [routeResult, setRouteResult] = useState(null);
   const [routeMessage, setRouteMessage] = useState(null);
+
+  // Ekran boyutu kontrolü
+  useEffect(() => {
+    const checkMobile = () => {
+      setIsMobile(window.innerWidth <= 768);
+    };
+    
+    checkMobile();
+    window.addEventListener('resize', checkMobile);
+    
+    return () => window.removeEventListener('resize', checkMobile);
+  }, []);
 
   const menuItems = [
     { id: 'home', icon: <FaHome />, title: 'Anasayfa', layer: 'home' },
     { id: 'bus', icon: <FaBusAlt />, title: 'Otobüsler', layer: 'buses' },
     { id: 'map', icon: <FaMapMarkedAlt />, title: 'Duraklar', layer: 'stops' },
     { id: 'route', icon: <FaRoute />, title: 'Güzergahlar', layer: 'routes' },
+    { id: 'realtime', icon: <FaClock />, title: 'Canlı Takip', layer: 'realtime' }, // YENİ
     { id: 'announcements', icon: <MdNotificationsActive />, title: 'Duyurular', layer: null }
   ];
-useEffect(() => {
-  const item = menuItems.find(i => i.id === active);
-  if (item) {
-    document.title = item.title + ' - Otobüs Takip';
 
-    // Favicon değiştirme
-    const favicon = document.querySelector("link[rel~='icon']");
-    if (favicon) {
-      // Örneğin icon dosya isimlerini id'ye göre ayarla
-      favicon.href = `/favicon-${item.id}.ico`;
+  useEffect(() => {
+    const item = menuItems.find(i => i.id === active);
+    if (item) {
+      document.title = item.title + ' - Otobüs Takip';
+      const favicon = document.querySelector("link[rel~='icon']");
+      if (favicon) {
+        favicon.href = `/favicon-${item.id}.ico`;
+      }
+    } else {
+      document.title = 'Otobüs Takip';
     }
-  } else {
-    document.title = 'Otobüs Takip';
-  }
-}, [active]);
+  }, [active]);
 
   useEffect(() => {
     setSearchTerm('');
@@ -58,8 +78,11 @@ useEffect(() => {
     setRouteMessage(null);
     setStartAddress('');
     setEndAddress('');
+    setBusArrivals([]);
+    setSelectedStopForTracking(null);
+    setAutoRefresh(false);
 
-    if (active === 'map') {
+    if (active === 'map' || active === 'realtime') {
       fetch('http://localhost:3001/api/stops')
         .then(res => res.json())
         .then(data => {
@@ -72,7 +95,7 @@ useEffect(() => {
           setDuraklar(Array.from(uniqueStopsMap.values()));
         })
         .catch(() => setDuraklar([]));
-    } else if (active === 'bus' ) {
+    } else if (active === 'bus') {
       fetch('http://localhost:3001/api/routes')
         .then(res => res.json())
         .then(setHatlar)
@@ -84,6 +107,57 @@ useEffect(() => {
         .catch(() => setDuyurular([]));
     }
   }, [active]);
+
+  // Otobüs geliş bilgilerini yükle
+  const loadBusArrivals = async (stopId) => {
+    if (!stopId) return;
+
+    setBusTrackingLoading(true);
+    try {
+      const response = await fetch(`http://localhost:3001/api/durak-otobusler/${stopId}`);
+      const data = await response.json();
+      
+      if (data.error) {
+        console.error('API Error:', data.error);
+        setBusArrivals([]);
+      } else {
+        setBusArrivals(data.otobusler || []);
+        setLastUpdate(new Date());
+      }
+    } catch (error) {
+      console.error('Otobüs bilgileri yüklenirken hata:', error);
+      setBusArrivals([]);
+    }
+    setBusTrackingLoading(false);
+  };
+
+  // Otomatik yenileme
+  useEffect(() => {
+    let interval;
+    if (autoRefresh && selectedStopForTracking && active === 'realtime') {
+      interval = setInterval(() => {
+        loadBusArrivals(selectedStopForTracking.stop_id);
+      }, 30000); // 30 saniye
+    }
+    
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [autoRefresh, selectedStopForTracking, active]);
+
+  // Zaman formatlama
+  const formatTime = (minutes) => {
+    if (minutes < 1) return 'Geliyor';
+    if (minutes === 1) return '1 dk';
+    return `${minutes} dk`;
+  };
+
+  const getTimeColor = (minutes) => {
+    if (minutes < 2) return '#ef4444'; // kırmızı
+    if (minutes < 5) return '#f97316'; // turuncu  
+    if (minutes < 10) return '#eab308'; // sarı
+    return '#22c55e'; // yeşil
+  };
 
   const handleClick = (item) => {
     setActive(item.id);
@@ -167,106 +241,178 @@ useEffect(() => {
   };
 
   const handleDurakClick = (durak) => {
-    setSelectedDurak(durak);
+    setSelectedDurak({
+      ...durak,
+      routes_passing: durak.route_numbers?.join(', ') || 'Bilgi yok'
+    });
+
     window.dispatchEvent(new CustomEvent('zoomToDurak', {
       detail: {
         lat: durak.stop_lat,
         lon: durak.stop_lon,
         durakAdi: durak.stop_name,
-        durakId: durak.stop_id
+        durakId: durak.stop_id,
+        hatlar: durak.route_numbers?.join(', ') || 'Yok'
       }
     }));
   };
 
-  // Yeni: adres tabanlı rota hesaplama
+ 
+  const handleStopSelectForTracking = (durak) => {
+    setSelectedStopForTracking(durak);
+    loadBusArrivals(durak.stop_id);
+    setAutoRefresh(true);
+
+    
+    window.dispatchEvent(new CustomEvent('zoomToDurak', {
+      detail: {
+        lat: durak.stop_lat,
+        lon: durak.stop_lon,
+        durakAdi: durak.stop_name,
+        durakId: durak.stop_id,
+        hatlar: durak.route_numbers?.join(', ') || 'Yok'
+      }
+    }));
+  };
+
   const handleRouteCalculate = () => {
-  if (!startAddress || !endAddress) {
-    alert('Lütfen başlangıç ve varış adreslerini girin');
-    return;
-  }
+    if (!startAddress || !endAddress) {
+      alert('Lütfen başlangıç ve varış adreslerini girin');
+      return;
+    }
 
-  fetch(`http://localhost:3001/api/route?startAddress=${encodeURIComponent(startAddress)}&endAddress=${encodeURIComponent(endAddress)}`)
-    .then(res => res.json())
-    .then(data => {
-      if (data.error) {
-        alert(data.error);
-        return;
-      }
+    fetch(`http://localhost:3001/api/route?startAddress=${encodeURIComponent(startAddress)}&endAddress=${encodeURIComponent(endAddress)}`)
+      .then(res => res.json())
+      .then(data => {
+        if (data.error) {
+          alert(data.error);
+          return;
+        }
 
-      if (data.type === 'direct') {
-        const routeSteps = [
-          {
-            action: 'binis',
-            stopName: data.startStop.stop_name,
-            stopId: data.startStop.stop_id,
-            busLines: [data.route.route_short_name],
-            lat: data.startStop.stop_lat,
-            lon: data.startStop.stop_lon,
-            arrivalTime: '-',
-            departureTime: '-',
-          },
-          {
-            action: 'inis',
-            stopName: data.endStop.stop_name,
-            stopId: data.endStop.stop_id,
-            busLines: [data.route.route_short_name],
-            lat: data.endStop.stop_lat,
-            lon: data.endStop.stop_lon,
-            arrivalTime: '-',
-            departureTime: '-',
-          }
-        ];
+        if (data.type === 'direct') {
+          const routeSteps = [
+            {
+              action: 'binis',
+              stopName: data.startStop.stop_name,
+              stopId: data.startStop.stop_id,
+              busLines: [data.route.route_short_name],
+              lat: data.startStop.stop_lat,
+              lon: data.startStop.stop_lon,
+              arrivalTime: '-',
+              departureTime: '-',
+            },
+            {
+              action: 'inis',
+              stopName: data.endStop.stop_name,
+              stopId: data.endStop.stop_id,
+              busLines: [data.route.route_short_name],
+              lat: data.endStop.stop_lat,
+              lon: data.endStop.stop_lon,
+              arrivalTime: '-',
+              departureTime: '-',
+            }
+          ];
 
-        window.dispatchEvent(new CustomEvent('showRouteResult', {
-          detail: {
-            route: routeSteps,
-            userMessage: data.message
-          }
-        }));
-      } else if (data.type === 'transfer_required') {
-        const routeSteps = [
-          {
-            action: 'binis',
-            stopName: data.startStop.stop_name,
-            stopId: data.startStop.stop_id,
-            busLines: [],
-            lat: data.startStop.stop_lat,
-            lon: data.startStop.stop_lon,
-            arrivalTime: '-',
-            departureTime: '-',
-          },
-          {
-            action: 'inis',
-            stopName: data.endStop.stop_name,
-            stopId: data.endStop.stop_id,
-            busLines: [],
-            lat: data.endStop.stop_lat,
-            lon: data.endStop.stop_lon,
-            arrivalTime: '-',
-            departureTime: '-',
-          }
-        ];
+          window.dispatchEvent(new CustomEvent('showRouteResult', {
+            detail: {
+              route: routeSteps,
+              userMessage: data.message
+            }
+          }));
+        } else if (data.type === 'transfer_required') {
+          const routeSteps = [
+            {
+              action: 'binis',
+              stopName: data.startStop.stop_name,
+              stopId: data.startStop.stop_id,
+              busLines: [],
+              lat: data.startStop.stop_lat,
+              lon: data.startStop.stop_lon,
+              arrivalTime: '-',
+              departureTime: '-',
+            },
+            {
+              action: 'inis',
+              stopName: data.endStop.stop_name,
+              stopId: data.endStop.stop_id,
+              busLines: [],
+              lat: data.endStop.stop_lat,
+              lon: data.endStop.stop_lon,
+              arrivalTime: '-',
+              departureTime: '-',
+            }
+          ];
 
-        window.dispatchEvent(new CustomEvent('showRouteResult', {
-          detail: {
-            route: routeSteps,
-            userMessage: data.message
-          }
-        }));
-      } else {
-        alert('Rota bilgisi alınamadı.');
-      }
-    })
-    .catch(err => {
-      console.error(err);
-      alert('Rota hesaplanırken hata oluştu.');
-    });
-};
+          window.dispatchEvent(new CustomEvent('showRouteResult', {
+            detail: {
+              route: routeSteps,
+              userMessage: data.message
+            }
+          }));
+        } else {
+          alert('Rota bilgisi alınamadı.');
+        }
+      })
+      .catch(err => {
+        console.error(err);
+        alert('Rota hesaplanırken hata oluştu.');
+      });
+  };
 
+  const getMenuStyles = () => {
+    if (isMobile) {
+      return {
+        ...styles.menu,
+        position: 'fixed',
+        bottom: '0',
+        left: '0',
+        right: '0',
+        top: 'auto',
+        width: '100%',
+        height: '70px',
+        flexDirection: 'row',
+        borderRadius: '0',
+        justifyContent: 'space-around',
+        padding: '10px 20px',
+        zIndex: 2000
+      };
+    }
+    return styles.menu;
+  };
+
+  const getPanelStyles = () => {
+    if (isMobile) {
+      return {
+        ...styles.floatingPanel,
+        position: 'fixed',
+        bottom: '70px',
+        left: '0',
+        right: '0',
+        top: 'auto',
+        width: '100%',
+        height: '40vh',
+        maxHeight: '40vh',
+        borderRadius: '20px 20px 0 0',
+        zIndex: 1999,
+        margin: '0',
+        boxShadow: '0 -4px 20px rgba(0,0,0,0.15)',
+        transform: 'none'
+      };
+    }
+    return styles.floatingPanel;
+  };
+
+  const shouldShowPanel = () => {
+    if (isMobile) {
+      return active !== 'home';
+    }
+    return active !== 'home';
+  };
 
   return (
     <>
-      <div style={styles.menu}>
+      {/* Menu */}
+      <div style={getMenuStyles()}>
         {menuItems.map(item => (
           <div
             key={item.id}
@@ -282,208 +428,370 @@ useEffect(() => {
         ))}
       </div>
 
-      {active === 'map' && (
-        <div ref={panelRef} style={styles.floatingPanel}>
-          <h3 style={styles.title}>Durak Arayın</h3>
-          <input
-            type="text"
-            placeholder="Durak adı giriniz..."
-            value={searchTerm}
-            onChange={(e) => {
-              setSearchTerm(e.target.value);
-              setSelectedDurak(null);
-            }}
-            style={styles.searchInput}
-          />
-          <div style={styles.list}>
-            {uniqueDuraklar.map((durak, idx) => (
-              <div
-                key={idx}
-                style={styles.item}
-                onClick={() => handleDurakClick(durak)}
-              >
-                📍 {durak.stop_name} ({durak.stop_id})
+     
+      {shouldShowPanel() && (
+        <div ref={panelRef} style={getPanelStyles()}>
+
+         
+          {active === 'realtime' && (
+            <>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'between', marginBottom: '10px' }}>
+                <h3 style={styles.title}>🚌 Otobüs Takip</h3>
+                {selectedStopForTracking && (
+                  <button
+                    onClick={() => loadBusArrivals(selectedStopForTracking.stop_id)}
+                    disabled={busTrackingLoading}
+                    style={{
+                      padding: '4px 8px',
+                      backgroundColor: busTrackingLoading ? '#9ca3af' : '#3b82f6',
+                      color: 'white',
+                      border: 'none',
+                      borderRadius: '6px',
+                      cursor: busTrackingLoading ? 'not-allowed' : 'pointer',
+                      fontSize: '12px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '4px'
+                    }}
+                  >
+                    <MdRefresh className={busTrackingLoading ? 'animate-spin' : ''} />
+                    Yenile
+                  </button>
+                )}
               </div>
-            ))}
-          </div>
 
-          {selectedDurak && (
-            <div style={styles.detailBox}>
-              <h4>{selectedDurak.stop_name} ({selectedDurak.stop_id})</h4>
-              <div><strong>Duraktan Geçen Hatlar:</strong></div>
-              <div>{selectedDurak.DURAKTAN_GECEN_HATLAR || 'Bilgi yok'}</div>
-            </div>
+              {!selectedStopForTracking ? (
+                <>
+                  <input
+                    type="text"
+                    placeholder="Durak adı giriniz..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    style={styles.searchInput}
+                  />
+                  <div style={styles.list}>
+                    {uniqueDuraklar.slice(0, 20).map((durak, idx) => (
+                      <div
+                        key={idx}
+                        style={{...styles.item, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px'}}
+                        onClick={() => handleStopSelectForTracking(durak)}
+                      >
+                        <FaClock style={{color: '#3b82f6'}} />
+                        <div style={{flex: 1}}>
+                          <div style={{fontWeight: 'bold'}}>{durak.stop_name}</div>
+                          <div style={{fontSize: '12px', color: '#6b7280'}}>ID: {durak.stop_id}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div style={{...styles.detailBox, marginBottom: '10px'}}>
+                    <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
+                      <div>
+                        <div style={{fontWeight: 'bold', fontSize: '14px'}}>{selectedStopForTracking.stop_name}</div>
+                        <div style={{fontSize: '12px', color: '#6b7280'}}>ID: {selectedStopForTracking.stop_id}</div>
+                      </div>
+                      <button
+                        onClick={() => {
+                          setSelectedStopForTracking(null);
+                          setBusArrivals([]);
+                          setAutoRefresh(false);
+                        }}
+                        style={{
+                          padding: '4px 8px',
+                          backgroundColor: '#ef4444',
+                          color: 'white',
+                          border: 'none',
+                          borderRadius: '4px',
+                          fontSize: '12px',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Değiştir
+                      </button>
+                    </div>
+                    <div style={{display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px'}}>
+                      <label style={{fontSize: '12px', display: 'flex', alignItems: 'center', gap: '4px'}}>
+                        <input
+                          type="checkbox"
+                          checked={autoRefresh}
+                          onChange={(e) => setAutoRefresh(e.target.checked)}
+                        />
+                        Otomatik yenile (30s)
+                      </label>
+                      {lastUpdate && (
+                        <span style={{fontSize: '11px', color: '#6b7280'}}>
+                          Son: {lastUpdate.toLocaleTimeString()}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {busTrackingLoading ? (
+                    <div style={{textAlign: 'center', padding: '20px', color: '#6b7280'}}>
+                      Yükleniyor...
+                    </div>
+                  ) : busArrivals.length === 0 ? (
+                    <div style={{textAlign: 'center', padding: '20px', color: '#6b7280'}}>
+                      Bu durağa yakın zamanda otobüs gelmiyor
+                    </div>
+                  ) : (
+                    <div style={{maxHeight: '300px', overflowY: 'auto'}}>
+                      {busArrivals.map((bus, index) => (
+                        <div key={index} style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '8px',
+                          backgroundColor: '#f9fafb',
+                          borderRadius: '6px',
+                          marginBottom: '4px',
+                          border: '1px solid #e5e7eb'
+                        }}>
+                          <div style={{display: 'flex', alignItems: 'center', gap: '8px'}}>
+                            <div style={{
+                              backgroundColor: '#ef4444',
+                              color: 'white',
+                              padding: '2px 8px',
+                              borderRadius: '4px',
+                              fontWeight: 'bold',
+                              fontSize: '12px',
+                              minWidth: '32px',
+                              textAlign: 'center'
+                            }}>
+                              {bus.hat_no}
+                            </div>
+                            <div>
+                              <div style={{fontWeight: 'bold', fontSize: '13px'}}>{bus.son_durak}</div>
+                              <div style={{fontSize: '11px', color: '#6b7280'}}>{bus.hat_adi}</div>
+                            </div>
+                          </div>
+                          <div style={{
+                            backgroundColor: getTimeColor(bus.kalan_dakika) + '20',
+                            color: getTimeColor(bus.kalan_dakika),
+                            padding: '4px 8px',
+                            borderRadius: '12px',
+                            fontSize: '12px',
+                            fontWeight: 'bold',
+                            border: `1px solid ${getTimeColor(bus.kalan_dakika)}40`
+                          }}>
+                            {formatTime(bus.kalan_dakika)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </>
           )}
-        </div>
-      )}
 
-      {(active === 'bus' ) && (
-        <div style={styles.floatingPanel}>
-          <h3 style={styles.title}>Otobüs Hatları</h3>
-          <input
-            type="text"
-            placeholder="Hat arayın (örn: 5)"
-            value={searchTerm}
-            onChange={e => setSearchTerm(e.target.value)}
-            style={styles.searchInput}
-          />
-          <div style={styles.list}>
-           {filteredHatlar.map((hat, idx) => (
-  <React.Fragment key={idx}>
-    <div
-      style={{ ...styles.item, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }}
-      onClick={() => fetchGuzergah(hat.route_short_name)}
-    >
-      <FaBusAlt style={{ color: 'red' }} />
-      <span>{hat.route_short_name} - {hat.route_long_name}</span>
-    </div>
-    
-    {selectedBusLine && selectedBusLine.route_short_name === hat.route_short_name && (
-      <div style={{ ...styles.detailBox, marginLeft: '20px', marginTop: '4px', marginBottom: '8px' }}>
-        
+       
+          {active === 'map' && (
+            <>
+              <h3 style={styles.title}>Durak Arayın</h3>
+              <input
+                type="text"
+                placeholder="Durak adı giriniz..."
+                value={searchTerm}
+                onChange={(e) => {
+                  setSearchTerm(e.target.value);
+                  setSelectedDurak(null);
+                }}
+                style={styles.searchInput}
+              />
+              <div style={styles.list}>
+                {uniqueDuraklar.map((durak, idx) => (
+                  <div
+                    key={idx}
+                    style={styles.item}
+                    onClick={() => handleDurakClick(durak)}
+                  >
+                    📍 {durak.stop_name} ({durak.stop_id})
+                  </div>
+                ))}
+              </div>
 
-        <button
-          onClick={toggleDirection}
-          style={{
-            marginBottom: '4px',
-            padding: '2px 6px',
-            backgroundColor: '#6b7280',
-            color: 'white',
-            borderRadius: '6px',
-            border: 'none',
-            fontWeight: 'bold',
-            cursor: 'pointer',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '6px',
-            fontSize: '16px'
-          }}
-        >
-          {direction === 0 ? 'Gidiş' : 'Dönüş'}
-          <MdSwapHoriz style={{ margin: '0 6px', fontSize: 18 }} />
-        </button>
-
-        <div>
-          <h5>Duraklar:</h5>
-          <div style={{ maxHeight: '200px', overflowY: 'auto' }}>
-            {selectedBusLine.stops.length > 0
-              ? selectedBusLine.stops.map((durak, idx) => (
-                <div
-                  key={idx}
-                  style={{ padding: '4px 0', cursor: 'pointer' }}
-                  onClick={() => handleDurakClick(durak)}
-                >
-                  {idx + 1}. {durak.stop_name} ({durak.stop_id})
+              {selectedDurak && (
+                <div style={styles.detailBox}>
+                  <h4>{selectedDurak.stop_name} ({selectedDurak.stop_id})</h4>
+                  <div><strong>Duraktan Geçen Hatlar:</strong></div>
+                  <div>{selectedDurak.route_numbers?.join(', ') || 'Bilgi yok'}</div>
                 </div>
-              ))
-              : 'Durak bilgisi yok'}
-          </div>
-        </div>
-      </div>
-    )}
-  </React.Fragment>
-))}
-
-          </div>
+              )}
+            </>
+          )}
 
           
-        </div>
-      )}
+          {active === 'bus' && (
+            <>
+              <h3 style={styles.title}>Otobüs Hatları</h3>
+              <input
+                type="text"
+                placeholder="Hat arayın (örn: 5)"
+                value={searchTerm}
+                onChange={e => setSearchTerm(e.target.value)}
+                style={styles.searchInput}
+              />
+              <div style={styles.list}>
+                {filteredHatlar.map((hat, idx) => (
+                  <React.Fragment key={idx}>
+                    <div
+                      style={{ ...styles.item, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }}
+                      onClick={() => fetchGuzergah(hat.route_short_name)}
+                    >
+                      <FaBusAlt style={{ color: 'red' }} />
+                      <span>{hat.route_short_name} - {hat.route_long_name}</span>
+                    </div>
+                    
+                    {selectedBusLine && selectedBusLine.route_short_name === hat.route_short_name && (
+                      <div style={{ ...styles.detailBox, marginLeft: '20px', marginTop: '4px', marginBottom: '8px' }}>
+                        <button
+                          onClick={toggleDirection}
+                          style={{
+                            marginBottom: '4px',
+                            padding: '2px 6px',
+                            backgroundColor: '#6b7280',
+                            color: 'white',
+                            borderRadius: '6px',
+                            border: 'none',
+                            fontWeight: 'bold',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            fontSize: '16px'
+                          }}
+                        >
+                          {direction === 0 ? 'Gidiş' : 'Dönüş'}
+                          <MdSwapHoriz style={{ margin: '0 6px', fontSize: 18 }} />
+                        </button>
 
-      {active === 'route' && (
-  <div style={styles.floatingPanel}>
-    <h3 style={styles.title}>Rota Hesapla</h3>
-    <div style={{ marginBottom: '8px' }}>
-      <label style={{ color: 'black', fontWeight: 'bold' }}>Başlangıç Adresi: </label>
-      <input
-        type="text"
-        value={startAddress}
-        onChange={e => setStartAddress(e.target.value)}
-        style={{
-          width: '280px',
-          marginBottom: '6px',
-          backgroundColor: '#f9fafb', 
-          color: '#111', 
-          border: '1px solid #ccc',
-          borderRadius: '6px',
-          padding: '6px 8px',
-          outline: 'none',
-        }}
-        placeholder="Örnek: Konak, İzmir"
-      />
-    </div>
-  
-          <div style={{ marginBottom: '12px' }}>
-            <label style={{ color: 'black', fontWeight: 'bold' }}>Bitiş Adresi: </label>
-            <input
-              type="text"
-              value={endAddress}
-              onChange={e => setEndAddress(e.target.value)}
-              style={{width: '280px',
-          marginBottom: '6px',
-          backgroundColor: '#f9fafb', 
-          color: '#111', 
-          border: '1px solid #ccc',
-          borderRadius: '6px',
-          padding: '6px 8px',
-          outline: 'none',
-        }}
-        placeholder="Örnek: Bornova, İzmir"
-            />
-          </div>
-          <button
-            onClick={handleRouteCalculate}
-            style={{
-              padding: '8px 16px',
-              backgroundColor: '#3a3a3aff',
-              color: 'white',
-              border: 'none',
-              borderRadius: '6px',
-              cursor: 'pointer',
-              marginBottom: '12px',
-            }}
-          >
-            Rota Hesapla
-          </button>
-
-          {routeMessage && (
-            <div style={{ marginBottom: '8px', fontWeight: 'bold', color: '#2563eb' }}>
-              {routeMessage}
-            </div>
+                        <div>
+                          <h5>Duraklar:</h5>
+                          <div style={{ maxHeight: '200px', overflowY: 'auto' }}>
+                            {selectedBusLine.stops.length > 0
+                              ? selectedBusLine.stops.map((durak, idx) => (
+                                <div
+                                  key={idx}
+                                  style={{ padding: '4px 0', cursor: 'pointer' }}
+                                  onClick={() => handleDurakClick(durak)}
+                                >
+                                  {idx + 1}. {durak.stop_name} ({durak.stop_id})
+                                </div>
+                              ))
+                              : 'Durak bilgisi yok'}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </React.Fragment>
+                ))}
+              </div>
+            </>
           )}
 
-          {routeResult && (
-            <div style={{ padding: '8px', backgroundColor: '#f0f4ff', borderRadius: '6px', maxHeight: '200px', overflowY: 'auto', fontSize: '12px' }}>
-              <h4>Rota Detayları (Ham JSON):</h4>
-              <pre style={{ whiteSpace: 'pre-wrap' }}>
-                {JSON.stringify(routeResult, null, 2)}
-              </pre>
-            </div>
-          )}
-        </div>
-      )}
+      
+          {active === 'route' && (
+            <>
+              <h3 style={styles.title}>Rota Hesapla</h3>
+              <div style={{ marginBottom: '8px' }}>
+                <label style={{ color: 'black', fontWeight: 'bold' }}>Başlangıç Adresi: </label>
+                <input
+                  type="text"
+                  value={startAddress}
+                  onChange={e => setStartAddress(e.target.value)}
+                  style={{
+                    width: isMobile ? '100%' : '280px',
+                    marginBottom: '6px',
+                    backgroundColor: '#f9fafb', 
+                    color: '#111', 
+                    border: '1px solid #ccc',
+                    borderRadius: '6px',
+                    padding: '6px 8px',
+                    outline: 'none',
+                  }}
+                  placeholder="Örnek: Konak, İzmir"
+                />
+              </div>
+            
+              <div style={{ marginBottom: '12px' }}>
+                <label style={{ color: 'black', fontWeight: 'bold' }}>Bitiş Adresi: </label>
+                <input
+                  type="text"
+                  value={endAddress}
+                  onChange={e => setEndAddress(e.target.value)}
+                  style={{
+                    width: isMobile ? '100%' : '280px',
+                    marginBottom: '6px',
+                    backgroundColor: '#f9fafb', 
+                    color: '#111', 
+                    border: '1px solid #ccc',
+                    borderRadius: '6px',
+                    padding: '6px 8px',
+                    outline: 'none',
+                  }}
+                  placeholder="Örnek: Bornova, İzmir"
+                />
+              </div>
+              <button
+                onClick={handleRouteCalculate}
+                style={{
+                  padding: '8px 16px',
+                  backgroundColor: '#3a3a3aff',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: '6px',
+                  cursor: 'pointer',
+                  marginBottom: '12px',
+                }}
+              >
+                Rota Hesapla
+              </button>
 
-      {active === 'announcements' && (
-        <div style={styles.floatingPanel}>
-          <h3 style={styles.title}>📢 Duyurular</h3>
-          {duyurular.length === 0 ? (
-            <div>Yükleniyor...</div>
-          ) : (
-            <div style={styles.list}>
-              {duyurular.map((d, i) => (
-                <div key={i} style={styles.card}>
-                  <div style={{ fontWeight: 'bold', color: '#1e40af', marginBottom: '6px' }}>
-                    🚌 {d.HAT_NO}
-                  </div>
-                  <div style={{ fontSize: '14px', color: '#111827', marginBottom: '4px' }}>
-                    {d.BASLIK}
-                  </div>
-                  <div style={{ fontSize: '12px', color: '#6b7280' }}>
-                    ⏰ {d.BASLAMA_TARIHI?.split('T')[0] || 'Tarih yok'}
-                  </div>
+              {routeMessage && (
+                <div style={{ marginBottom: '8px', fontWeight: 'bold', color: '#2563eb' }}>
+                  {routeMessage}
                 </div>
-              ))}
-            </div>
+              )}
+
+              {routeResult && (
+                <div style={{ padding: '8px', backgroundColor: '#f0f4ff', borderRadius: '6px', maxHeight: '200px', overflowY: 'auto', fontSize: '12px' }}>
+                  <h4>Rota Detayları (Ham JSON):</h4>
+                  <pre style={{ whiteSpace: 'pre-wrap' }}>
+                    {JSON.stringify(routeResult, null, 2)}
+                  </pre>
+                </div>
+              )}
+            </>
+          )}
+
+  
+          {active === 'announcements' && (
+            <>
+              <h3 style={styles.title}>📢 Duyurular</h3>
+              {duyurular.length === 0 ? (
+                <div>Yükleniyor...</div>
+              ) : (
+                <div style={styles.list}>
+                  {duyurular.map((d, i) => (
+                    <div key={i} style={styles.card}>
+                      <div style={{ fontWeight: 'bold', color: '#1e40af', marginBottom: '6px' }}>
+                        🚌 {d.HAT_NO}
+                      </div>
+                      <div style={{ fontSize: '14px', color: '#111827', marginBottom: '4px' }}>
+                        {d.BASLIK}
+                      </div>
+                      <div style={{ fontSize: '12px', color: '#6b7280' }}>
+                        ⏰ {d.BASLAMA_TARIHI?.split('T')[0] || 'Tarih yok'}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
